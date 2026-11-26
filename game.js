@@ -56,7 +56,7 @@ const Snd={ctx:null,out:null,muted:!!store.get('muted',false),last:{},
 
 /* ---------- state ---------- */
 const S={state:'title',t:0,wave:1,score:0,waveScore:0,hits:0,good:0,combo:0,mult:1,lastHit:-9,comboShow:0,
- cfg:null,holes:[],critters:[],parts:[],floaters:[],mallets:[],spawnT:0,waveT:0,intro:0,goldDone:false,
+ cfg:null,holes:[],critters:[],lastHole:-1,parts:[],floaters:[],mallets:[],spawnT:0,waveT:0,intro:0,goldDone:false,
  rng:Math.random,endInfo:null,hold:null,shake:0,high:store.get('high',0),bestWave:store.get('bestWave',1),newHigh:false,
  titleCritters:[],buttons:[]};
 const DEBUG=Q.has('wave');
@@ -70,9 +70,9 @@ function waveConfig(n){
  const party=n%10===0;               // every 10th wave: golden party wave
  const types=['mole'];if(n>=2)types.push('bunny');if(n>=3)types.push('duck');if(n>=5)types.push('monkey');
  return{n,holes,party,types,
-  up:Math.max(0.6,lerp(1.9,0.82,Math.pow(p,0.9))-Math.min(0.2,e*0.01)),
-  gap:Math.max(0.3,lerp(1.15,0.42,Math.pow(p,0.8))-Math.min(0.1,e*0.004)),
-  maxUp:Math.min(5,1+Math.floor(Math.pow(p,0.7)*3.4)+(e>=20?1:0)),
+  up:Math.max(0.45,lerp(1.1,0.62,Math.pow(p,0.85))-Math.min(0.1,e*0.004)),
+  gap:Math.max(0.2,lerp(0.58,0.23,Math.pow(p,0.7))-Math.min(0.03,e*0.003)),
+  maxUp:Math.min(holes-1,6,Math.round(lerp(2,5,Math.pow(p,0.75)))+(e>=20?1:0)),
   trick:n<4?0:Math.min(0.3,lerp(0.07,0.22,p)+Math.min(0.06,e*0.003)),
   gold:party?0.2:0.06,
   dur:DUR_OVERRIDE||(n>50?30:20+Math.min(10,Math.floor((n-1)/5)))};
@@ -287,7 +287,7 @@ function startRun(wave){S.score=0;S.newHigh=false;startWave(wave);}
 function startWave(n){
  S.state='play';S.wave=n;S.cfg=waveConfig(n);S.rng=mulberry32((n*7919)^(Math.random()*1e9|0));
  S.holes=[];layoutHoles(S.cfg.holes);drawBackground();
- S.critters=[];S.waveT=0;S.waveScore=0;S.hits=0;S.good=0;S.combo=0;S.mult=1;S.spawnT=0.9;S.intro=1.3;S.goldDone=false;S.state='play';
+ S.critters=[];S.waveT=0;S.waveScore=0;S.hits=0;S.good=0;S.combo=0;S.mult=1;S.spawnT=0.5;S.lastHole=-1;S.intro=1.3;S.goldDone=false;S.state='play';
  if(n>S.bestWave){S.bestWave=n;store.set('bestWave',n);}
 }
 function endWave(){
@@ -306,8 +306,13 @@ function spawn(forceType,forceHole){
  if(!type){const midway=S.waveT>cfg.dur*0.35&&!S.goldDone;
   if(r()<cfg.trick&&S.waveT>2)type='ghost';else if(r()<cfg.gold||(midway&&r()<0.25))type='gold';else type=cfg.types[Math.floor(r()*cfg.types.length)];}
  if(type==='gold')S.goldDone=true;
- const hi=forceHole!=null&&!S.holes[forceHole].busy?forceHole:free[Math.floor(r()*free.length)];
- const up=cfg.up*(type==='ghost'?0.8:type==='gold'?0.85:1)*(0.85+r()*0.3);
+ let hi;if(forceHole!=null&&!S.holes[forceHole].busy)hi=forceHole;else{
+  // gentle spacing: of 3 random free holes, take the one farthest from moles already up
+  const ups=S.critters.filter(k=>!k.hit&&k.phase!=='fall').map(k=>S.holes[k.hole]);let bestD=-1;
+  for(let k=0;k<3;k++){const cand=free[Math.floor(r()*free.length)];const hh=S.holes[cand];
+   let d=ups.length?Math.min(...ups.map(u=>Math.hypot(u.x-hh.x,u.y-hh.y))):1e9;if(cand===S.lastHole)d-=1e8;if(d>bestD){bestD=d;hi=cand;}}}
+ S.lastHole=hi;
+ const up=cfg.up*(type==='ghost'?0.85:type==='gold'?1.0:1)*(0.9+r()*0.2);
  const cr={hole:hi,type,t0:S.t,phase:'rise',pt:0,up,h:0,hit:false,hitT:0};S.holes[hi].busy=cr;S.critters.push(cr);
  if(type!=='ghost')S.good++;Snd.pop();return cr;}
 
@@ -323,7 +328,7 @@ function update(dt){
   S.waveT+=dt;const cfg=S.cfg;
   if(S.t-S.lastHit>1.6&&S.combo){S.combo=0;S.mult=1;}
   S.spawnT-=dt;const upCount=S.critters.filter(c=>!c.hit&&c.phase!=='fall').length;
-  if(S.spawnT<=0&&S.waveT<cfg.dur-0.6&&S.intro<0.3){if(upCount<cfg.maxUp)spawn();S.spawnT=cfg.gap*(0.7+S.rng()*0.6);}
+  if(S.spawnT<=0&&S.waveT<cfg.dur-0.6&&S.intro<0.3){if(upCount<cfg.maxUp)spawn();S.spawnT=cfg.gap*(0.8+S.rng()*0.4);}
   updateCritters(dt);
   if(S.waveT>=cfg.dur&&(S.critters.length===0||S.waveT>cfg.dur+2.5))endWave();
  }else if(S.state==='waveEnd'){
@@ -331,12 +336,13 @@ function update(dt){
   updateCritters(dt);
  }
 }
+const RISE=0.11,FALL=0.11;
 function updateCritters(dt){
  for(const c of S.critters){c.pt+=dt;
-  if(c.hit){c.h=Math.max(0,1-Math.max(0,c.pt-0.15)/0.22);if(c.pt>0.4)c.done=true;continue;}
-  if(c.phase==='rise'){c.h=easeOutBack(Math.min(1,c.pt/0.2));if(c.pt>=0.2){c.phase='up';c.pt=0;}}
+  if(c.hit){c.h=Math.max(0,1-Math.max(0,c.pt-0.1)/0.16);if(c.pt>0.28)c.done=true;continue;}
+  if(c.phase==='rise'){c.h=easeOutBack(Math.min(1,c.pt/RISE));if(c.pt>=RISE){c.phase='up';c.pt=0;}}
   else if(c.phase==='up'){c.h=1;if(c.pt>=c.up){c.phase='fall';c.pt=0;}}
-  else{c.h=1-easeOut(Math.min(1,c.pt/0.2));if(c.pt>=0.2)c.done=true;}}
+  else{const k=Math.min(1,c.pt/FALL);c.h=1-k*k;if(c.pt>=FALL)c.done=true;}}
  for(const c of S.critters)if(c.done&&S.holes[c.hole]&&S.holes[c.hole].busy===c)S.holes[c.hole].busy=null;
  S.critters=S.critters.filter(c=>!c.done);}
 
@@ -512,7 +518,7 @@ function drawIcon(size,maskable){const c=document.createElement('canvas');c.widt
  drawHoleLip(x,h);x.save();x.translate(h.x,h.y);drawPaws(x,'mole',h.r);x.restore();return c.toDataURL('image/png');}
 
 /* ---------- boot ---------- */
-window.__wam={S,waveConfig,spawn,startRun,startWave,onTap,drawIcon,frames:()=>frames,
+window.__wam={RISE:()=>RISE,FALL:()=>FALL,S,waveConfig,spawn,startRun,startWave,onTap,drawIcon,frames:()=>frames,
  forceEnd(){if(S.state==='play'){S.waveT=S.cfg.dur;S.critters.forEach(c=>{c.done=true;});updateCritters(0);}}};
 layout();
 const qw=parseInt(Q.get('wave'),10);
