@@ -77,7 +77,20 @@ function waveTargets(n){const cfg=waveConfig(n);const pops=Math.max(6,(cfg.dur-2
  return{silver:Math.round(base*0.8/10)*10,gold:Math.round(base*1.5/10)*10};}
 function rate(score,n){const t=waveTargets(n);return score>=t.gold?3:score>=t.silver?2:1;}
 const PROP_KINDS=['balloon','bucket','pie','lantern'];
-const PROP_PENALTY=2, PROP_COOL=0.6;          // -2s off the wave timer, 0.6s per-prop cooldown; combos are unaffected
+const PROP_PENALTY=2, PROP_COOL=0.6, GHOST_TIME=3;  // props -2s, ghost -3s (once per mole) plus its point penalty
+function waveQuota(n){
+ // Kid-friendly bands: waves 1-3 are easy, later waves get steadily tougher.
+ const cfg=waveConfig(n);
+ let q=n<=3?5:n<=6?8:n<=9?10:n<=14?12:n<=19?14:n<=24?16:n<=34?20:n<=44?24:n<=59?28:32;
+ if(cfg.dur<12)q=Math.min(q,2);
+ return q;
+}
+function timeLeft(){return S.cfg?Math.max(0,S.cfg.dur-S.waveT):0;}
+function timeNum(){return Math.max(0,Math.ceil(timeLeft()-1e-6));}
+function subtractTime(sec){
+ S.waveT=Math.min((S.cfg?S.cfg.dur:20)+0.05,S.waveT+sec);
+ const b=L.ring||L.timer;floatText(b.x,b.y-(b.r||b.h||16)*1.35,'-'+sec,C.coral);
+}
 function propCount(n){n=Math.max(1,Math.floor(n));return n<4?0:n<10?1:n<25?2:n<45?3:4;}
 function propStrip(){if(S.state!=='play'||!S.cfg||propCount(S.cfg.n)<=0)return 0;return L.compact?clamp(L.m*0.08,24,36):clamp(L.m*0.12,48,88);}
 
@@ -116,12 +129,16 @@ function layout(){
  const fy=aw+sc+clamp(m*(compact?0.03:0.05),12,46);            // board top (below back wall)
  const fb=H-SA.b-pad;
  const ft=clamp(m*0.03,compact?8:9,22);                   // frame thickness
- const rowH=clamp(m*0.028,9,18),barH=rowH*1.5,timerH=rowH*0.6,panelH=barH+timerH+ft*0.25;
- L={m,aw,sc,pad,frame:{x:fx,y:fy,w:fr-fx,h:fb-fy},ft,
-    grass:{x:fx+ft,y:fy+ft,w:fr-fx-2*ft,h:fb-fy-2*ft-panelH-ft*0.6},timerH,barH,compact,
+ const statusH=compact?clamp(m*0.12,44,50):clamp(m*0.13,58,84);
+ L={m,aw,sc,pad,frame:{x:fx,y:fy,w:fr-fx,h:fb-fy},ft,statusH,compact,
+    grass:{x:fx+ft,y:fy+ft,w:fr-fx-2*ft,h:fb-fy-2*ft-statusH-ft*0.5},
     hud:{y:SA.t+(aw-SA.t)*0.5,h:clamp((aw-SA.t)*0.62,34,70)}};
- L.bar={x:L.grass.x+ft,y:L.grass.y+L.grass.h+ft*0.25,w:L.grass.w-2*ft,h:barH};
- L.timer={x:L.bar.x,y:L.bar.y+barH+ft*0.25,w:L.bar.w,h:timerH};
+ const sy=L.grass.y+L.grass.h+ft*0.3,rrng=statusH*0.46,qh=statusH*0.84,qw=Math.min(L.grass.w*0.34,statusH*2.55);
+ L.ring={x:L.grass.x+rrng+4,y:sy+statusH*0.5,r:rrng};
+ L.quotaBox={x:L.grass.x+L.grass.w-qw*0.5-2,y:sy+statusH*0.5,w:qw,h:qh};
+ L.bar={x:L.ring.x+rrng+10,y:sy+statusH*0.28,w:Math.max(40,L.quotaBox.x-qw*0.5-12-(L.ring.x+rrng+10)),h:statusH*0.46};
+ L.timer=L.ring;
+
  layoutHoles(S.state==='title'?4:(S.cfg?S.cfg.holes:5));
  bg.width=cv.width;bg.height=cv.height;drawBackground();
 }
@@ -219,10 +236,8 @@ function hitProp(x,y){let best=null,bd=1e9;for(const pr of S.props){const d=Math
 function bumpProp(pr){
  if(S.t-pr.cool<PROP_COOL)return false;           // mash guard: no extra penalty, no miss, no sound
  pr.cool=S.t;pr.wob=S.t;
- S.waveT=Math.min((S.cfg?S.cfg.dur:20)+0.05,S.waveT+PROP_PENALTY);
+ subtractTime(PROP_PENALTY);
  Snd.boop();
- const tm=L.timer,remain=S.cfg?clamp(1-S.waveT/S.cfg.dur,0,1):0;
- floatText(tm.x+Math.max(tm.h,tm.w*remain*0.5),tm.y-tm.h*1.6,'-'+PROP_PENALTY,C.coral);
  return true;
 }
 
@@ -279,7 +294,10 @@ function drawBackground(){
  // holes
  for(const h of S.holes)drawHoleBack(c,h);
  // timer track
- for(const t of[L.bar,L.timer]){rr(c,t.x,t.y,t.w,t.h,t.h/2);c.fillStyle=C.tealD;c.fill();}
+ const sy=L.grass.y+L.grass.h+L.ft*0.15;
+ if(L.statusH){rr(c,L.grass.x,sy,L.grass.w,L.statusH+L.ft*0.2,L.statusH*0.22);c.fillStyle=C.tealD;c.fill();}
+ if(L.bar){rr(c,L.bar.x,L.bar.y,L.bar.w,L.bar.h,L.bar.h/2);c.fillStyle=shade(C.teal,-0.18);c.fill();}
+
  // awning
  drawAwning(c);
  // clay texture
@@ -402,11 +420,12 @@ function startWave(n){
  S.holes=[];layoutHoles(S.cfg.holes);drawBackground();
  S.critters=[];S.waveT=0;S.waveScore=0;S.hits=0;S.good=0;S.combo=0;S.mult=1;S.spawnT=0.5;S.lastHole=-1;S.intro=1.3;S.goldDone=false;S.state='play';
  S.bestAtStart=S.waveBest[n]||0;S.beat=false;S.clearAt=-1;S.tg=waveTargets(n);S.fever=0;S.feverReady=true;S.banner=null;S.missT=-9;S.lastHit=-9;
+ S.quota=waveQuota(n);S.quotaMet=false;S.quotaAt=-1;S.quotaPop=-9;S.scoreAtWaveStart=S.score;
  if(n>S.bestWave){S.bestWave=n;store.set('bestWave',n);}
 }
 function recordRun(){
  if(S.score<=0||!S.runId)return;let a=S.top5.slice();const i=a.findIndex(e=>e.id===S.runId);
- if(i>=0){a[i]={id:a[i].id,s:S.score,w:Math.max(a[i].w,S.wave)};}else a.push({id:S.runId,s:S.score,w:S.wave});
+ if(i>=0){a[i]={id:a[i].id,s:Math.max(a[i].s,S.score),w:Math.max(a[i].w,S.wave)};}else a.push({id:S.runId,s:S.score,w:S.wave});
  a.sort((x,y)=>y.s-x.s||y.id-x.id);S.top5=a.slice(0,5);store.set('top5',S.top5);}
 function endWave(){
  const stars=rate(S.waveScore,S.wave);
@@ -418,9 +437,17 @@ function endWave(){
  if(S.score>S.high){S.high=S.score;store.set('high',S.high);S.newHigh=true;}
  recordRun();
  const next=S.wave+1;if(next>S.bestWave){S.bestWave=next;store.set('bestWave',next);}
- S.endInfo={wave:S.wave,stars,t0:S.t,score:S.score,chimed:0,bonus,rec,waveScore:S.waveScore};S.state='waveEnd';Snd.fanfare();if(rec||S.newHigh)confetti(50,W*0.1,W*0.9,H*0.2);
+ S.endInfo={wave:S.wave,stars,t0:S.t,score:S.score,chimed:0,bonus,rec,waveScore:S.waveScore,passed:true};S.state='waveEnd';Snd.fanfare();if(rec||S.newHigh)confetti(50,W*0.1,W*0.9,H*0.2);
  for(let i=0;i<5;i++)burst(W*(0.2+i*0.15),H*0.3,'star',8);
 }
+function failWave(){
+ if(S.fever)S.fever=0;
+ if(S.score>S.high){S.high=S.score;store.set('high',S.high);S.newHigh=true;}
+ recordRun();                         // keep high score & best wave; do not advance best wave
+ S.endInfo={wave:S.wave,t0:S.t,score:S.score,hits:S.hits,quota:S.quota,passed:false};S.state='tryAgain';
+ Snd.tone(392,330,0.28,'triangle',0.1);Snd.tone(330,262,0.4,'triangle',0.08,0.16);
+}
+function retryWave(){S.score=S.scoreAtWaveStart;S.newHigh=false;startWave(S.wave);}
 function goTitle(){if(S.score>S.high){S.high=S.score;store.set('high',S.high);}recordRun();S.fever=0;S.props=[];S.state='title';S.critters=[];S.holes=[];layoutHoles(4);drawBackground();initTitle();}
 function initTitle(){S.titleCritters=S.holes.map((h,i)=>({hole:i,type:['mole','bunny','duck','gold'][i%4],phase:i*1.3,hitT:-9}));}
 
@@ -449,18 +476,18 @@ function update(dt){
  S.floaters=S.floaters.filter(f=>S.t-f.t0<0.9);S.mallets=S.mallets.filter(m=>S.t-m.t0<0.45);
  if(S.state==='play'){
   if(S.intro>0)S.intro-=dt;
-  if(!S.holdClock)S.waveT+=dt;const cfg=S.cfg;
+  if(!S.holdClock&&S.intro<=0)S.waveT+=dt;const cfg=S.cfg;
   if(S.combo&&S.t-S.lastHit>COMBO_WIN){S.combo=Math.floor(S.combo/2);S.mult=tierOf(S.combo);S.lastHit=S.t;}   // gentle: streak halves, not wipes
   if(S.combo<4)S.feverReady=true;
   if(S.fever&&S.t>=S.fever){S.fever=0;S.combo=Math.floor(S.combo/2);S.mult=tierOf(S.combo);Snd.feverEnd();}
   S.spawnT-=dt;const upCount=S.critters.filter(c=>!c.hit&&c.phase!=='fall').length;
   if(S.spawnT<=0&&S.waveT<cfg.dur-0.6&&S.intro<0.3){if(upCount<eff().maxUp)spawn();S.spawnT=eff().gap*(0.8+S.rng()*0.4);}
   updateCritters(dt);
-  if(S.waveT>=cfg.dur&&(S.critters.length===0||S.waveT>cfg.dur+2.5))endWave();
+  if(S.waveT>=cfg.dur&&(S.critters.length===0||S.waveT>cfg.dur+2.5)){if(S.hits>=S.quota)endWave();else failWave();}
  }else if(S.state==='waveEnd'){
   const e=S.endInfo,age=S.t-e.t0;while(e.chimed<e.stars&&age>0.7+e.chimed*0.35){Snd.star(e.chimed);burst(starPos(e.chimed).x,starPos(e.chimed).y,'spark',10);e.chimed++;}
   updateCritters(dt);
- }
+ }else if(S.state==='tryAgain'){updateCritters(dt);}
 }
 const RISE=0.11,FALL=0.11,DROP=0.09;
 function eff(){const c=S.cfg,f=isFever();return{maxUp:f?Math.min(S.holes.length-1,c.maxUp+2):c.maxUp,gap:f?c.gap*0.6:c.gap};}
@@ -493,8 +520,10 @@ function whack(c){if(!c||c.whacked)return;c.whacked=true;c.hit=true;c.pt=0;c.hit
  const h=S.holes[c.hole];if(h&&h.busy===c)h.busy=null;   // hole frees at once; a new mole in this hole is a new instance
  if(c.type==='ghost'){const loss=Math.min(15,S.score);S.score-=loss;S.waveScore=Math.max(0,S.waveScore-loss);
   S.combo=Math.floor(S.combo/2);S.mult=tierOf(S.combo);S.lastHit=S.t;     // gentle: halve the streak, fever (if on) keeps going
+  subtractTime(GHOST_TIME);            // once per mole (whack already no-ops if already claimed)
   Snd.wah();burst(h.x,h.y-h.r,'puff',14);floatText(h.x,h.y-h.r*2,'-'+15,C.purple);return;}
  S.combo++;S.lastHit=S.t;S.hits++;
+ if(!S.quotaMet&&S.hits>=S.quota){S.quotaMet=true;S.quotaAt=S.waveT;S.quotaPop=S.t;Snd.clear();burst(L.quotaBox?L.quotaBox.x:W*0.8,L.quotaBox?L.quotaBox.y:H*0.9,'spark',14);}
  const prevMult=S.mult;S.mult=tierOf(S.combo);
  if(S.mult>prevMult){S.comboShow=S.t;Snd.combo(S.mult);}
  if(S.combo>=FEVER_AT&&S.feverReady&&!isFever())startFever();
@@ -591,6 +620,66 @@ function drawBar(){
  if(best>0){const x=fx(best);ctx.fillStyle=S.beat?'#fff':'rgba(255,255,255,0.85)';ctx.fillRect(x-1.5,b.y-b.h*0.5,3,b.h*1.5);
   const k=S.beat&&S.t-(S.banner?S.banner.t0:-9)<1?1+0.25*Math.sin((S.t-S.banner.t0)*14):1;ctx.save();ctx.translate(x,b.y-b.h*0.55);ctx.scale(k,k);crownIcon(0,0,b.h*1.15);ctx.restore();}
  if(S.t-(S.clearPop||-9)<1.4&&S.state==='play'){const k=(S.t-S.clearPop)/1.4;ctx.globalAlpha=1-k;clockIcon(fx(tg.silver),b.y-b.h*(1+k*2),b.h*1.1);ctx.globalAlpha=1;}}
+
+function moleHudIcon(x,y,s){
+ ctx.save();ctx.translate(x,y);ctx.scale(s/20,s/20);
+ ctx.beginPath();ctx.ellipse(0,3,11,12,0,0,TAU);clayFill(ctx,'#8a5a3c',0,0,14);
+ ctx.beginPath();ctx.ellipse(0,5,5,4,0,0,TAU);clayFill(ctx,'#c79570',0,5,6);
+ ctx.beginPath();ctx.ellipse(0,3.2,2.4,1.8,0,0,TAU);clayFill(ctx,'#f0788a',0,3,3);
+ for(const sx of[-1,1]){ctx.beginPath();ctx.arc(sx*4.6,-1.5,2.1,0,TAU);ctx.fillStyle=C.ink;ctx.fill();ctx.beginPath();ctx.arc(sx*4.6-0.6,-2.1,0.8,0,TAU);ctx.fillStyle='#fff';ctx.fill();}
+ ctx.beginPath();ctx.ellipse(0,-7.2,9.5,5.2,0,Math.PI,0);clayFill(ctx,C.sun,0,-9,10);
+ ctx.beginPath();ctx.ellipse(0.5,-6.5,11.5,1.7,0,0,TAU);clayFill(ctx,C.sunD,0,-6.5,10);
+ ctx.restore();}
+function retryIcon(x,y,r){
+ ctx.save();ctx.strokeStyle=C.sun;ctx.fillStyle=C.sun;ctx.lineWidth=r*0.16;ctx.lineCap='round';ctx.lineJoin='round';
+ ctx.beginPath();ctx.arc(x,y,r*0.42,-Math.PI*0.85,Math.PI*0.7,false);ctx.stroke();
+ ctx.beginPath();ctx.moveTo(x-r*0.48,y-r*0.28);ctx.lineTo(x-r*0.18,y-r*0.62);ctx.lineTo(x-r*0.02,y-r*0.28);ctx.closePath();ctx.fill();
+ ctx.restore();}
+function drawTimerRing(){
+ if(!L.ring||S.state==='title')return;
+ const b=L.ring,left=timeLeft(),n=timeNum(),frac=S.cfg?clamp(left/S.cfg.dur,0,1):0,low=n<=5;
+ ctx.save();
+ ctx.beginPath();ctx.arc(b.x,b.y+b.r*0.08,b.r,0,TAU);ctx.fillStyle='rgba(40,30,20,0.2)';ctx.fill();
+ ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,TAU);clayFill(ctx,C.cream,b.x,b.y,b.r);
+ ctx.lineCap='round';ctx.lineWidth=b.r*0.16;ctx.strokeStyle='rgba(0,0,0,0.12)';ctx.beginPath();ctx.arc(b.x,b.y,b.r*0.82,0,TAU);ctx.stroke();
+ if(frac>0){ctx.strokeStyle=low?C.coral:C.sun;ctx.beginPath();ctx.arc(b.x,b.y,b.r*0.82,-Math.PI/2,-Math.PI/2+frac*TAU);ctx.stroke();}
+ const pulse=low&&S.state==='play'?1+Math.sin(S.t*8)*0.04:1;
+ clayText(ctx,String(n),b.x,b.y,b.r*(n>99?0.85:1.15)*pulse,low?C.coral:C.coral,C.cream);
+ ctx.restore();}
+function drawQuota(){
+ if(!L.quotaBox||S.state==='title'||S.quota==null)return;
+ const q=L.quotaBox,str=S.hits+'/'+S.quota,got=S.quotaMet;
+ const pop=S.t-(S.quotaPop||-9)<0.7?1+0.18*Math.sin((S.t-S.quotaPop)*10):1;
+ ctx.save();ctx.translate(q.x,q.y);ctx.scale(pop,pop);
+ plaque(0,0,q.w,q.h);
+ const fs=q.h*0.52;ctx.font='900 '+fs+'px '+FONT;const tw=ctx.measureText(str).width;
+ const icon=q.h*0.62,ox=-(tw+icon+q.h*0.12)/2;
+ moleHudIcon(ox+icon*0.5,0,icon);
+ clayText(ctx,str,ox+icon+q.h*0.12+tw/2,0,fs,got?C.greenD:C.coral,null);
+ if(got)softStar(ctx,q.w*0.42,-q.h*0.38,q.h*0.16,C.sun);
+ ctx.restore();}
+function drawTryAgain(){
+ const e=S.endInfo,age=S.t-e.t0;ctx.fillStyle='rgba(60,50,70,'+Math.min(0.32,age)+')';ctx.fillRect(0,0,W,H);
+ const p=panelRect();const br=clamp(L.m*0.11,40,82);
+ const cap=(L.grass?L.grass.y+L.grass.h:H-SA.b-8)-br*2.15;
+ if(p.y+p.h>cap)p.h=Math.max(p.h*0.72,cap-p.y);
+ const drop=(1-easeOutBack(Math.min(1,age/0.5)))*-H*0.6;
+ ctx.save();ctx.translate(0,drop);
+ rr(ctx,p.x-p.w*0.03,p.y-p.w*0.03,p.w*1.06,p.h*1.06,p.w*0.09);clayFill(ctx,C.cream,W/2,p.y,p.w*0.7);
+ rr(ctx,p.x,p.y,p.w,p.h,p.w*0.07);vFill(ctx,C.teal,p.y,p.y+p.h);
+ ctx.save();rr(ctx,p.x,p.y,p.w,p.h,p.w*0.07);ctx.clip();ctx.strokeStyle='rgba(0,0,0,0.1)';ctx.lineWidth=2;for(let y=p.y+p.h/7;y<p.y+p.h;y+=p.h/7){ctx.beginPath();ctx.moveTo(p.x,y);ctx.lineTo(p.x+p.w,y);ctx.stroke();}ctx.restore();
+ // friendly mole, clock at 0, quota shortfall — icons only, no scary marks
+ ctx.save();ctx.translate(W/2,p.y+p.h*0.46);drawCritter(ctx,'mole',p.h*0.16,true,S.t);ctx.restore();
+ clockIcon(W/2-p.w*0.28,p.y+p.h*0.78,p.h*0.16);
+ const qs=(e.hits||0)+'/'+(e.quota||0);
+ moleHudIcon(W/2+p.w*0.04,p.y+p.h*0.78,p.h*0.18);
+ clayText(ctx,qs,W/2+p.w*0.24,p.y+p.h*0.78,p.h*0.14,C.coral,null);
+ ctx.restore();
+ const ready=age>1.3;
+ const by=Math.min((L.grass?L.grass.y+L.grass.h:H-SA.b)-br*1.08,p.y+p.h+br*1.15);
+ const pb={x:W/2,y:by,r:br,active:ready,primary:true,pulse:ready,fn:()=>{Snd.click();retryWave();}};
+ S.buttons.push(pb);if(age>0.4)roundBtn(pb,C.green,retryIcon);
+}
 function drawHUD(){
  const hy=L.hud.y,hh=L.hud.h;const left=SA.l+L.pad,right=W-SA.r-L.pad;
  // mute (always)
@@ -609,9 +698,7 @@ function drawHUD(){
  if(S.newHigh){trophyIcon(sx+sw/2-hh*0.05,hy-hh*0.45,hh*0.5);}
  // streak meter badge (right of score)
  if(S.state==='play'||S.state==='waveEnd'){const R=hh*0.42;const bx=Math.min(sx+sw/2+hh*0.28+R,hb.x-hh*0.5-R*1.1);drawStreak(bx,hy,R);}
- if(S.cfg){drawBar();}
- // timer
- if(S.cfg){const t=L.timer,f=1-clamp(S.waveT/S.cfg.dur,0,1);if(f>0){rr(ctx,t.x+2,t.y+2,Math.max(t.h-4,(t.w-4)*f),t.h-4,(t.h-4)/2);vFill(ctx,f<0.2?C.coral:C.sun,t.y,t.y+t.h);}}
+ if(S.cfg){drawBar();drawTimerRing();drawQuota();}
 }
 function starPos(i){const e=panelRect();const bonus=S.endInfo&&S.endInfo.bonus>0;return{x:e.x+e.w*(0.25+i*0.25),y:e.y+e.h*(bonus?0.83:0.74)};}
 function panelRect(){const pw=Math.min(W*0.8,H*0.9,560),ph=Math.min(H*0.6,pw*0.72);return{x:W/2-pw/2,y:Math.max(SA.t+8,H*(S.top5.length?0.36:0.42)-ph/2),w:pw,h:ph};}
@@ -668,7 +755,7 @@ function render(){
  S.buttons=[];ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(bg,0,0);
  const sk=S.shake*L.m*0.006;ctx.setTransform(DPR,0,0,DPR,(Math.random()-0.5)*sk*DPR,(Math.random()-0.5)*sk*DPR);
  drawBulbs(S.t);
- if(S.state==='play'||S.state==='waveEnd')for(const pr of S.props)drawProp(ctx,pr,S.t);
+ if(S.state==='play'||S.state==='waveEnd'||S.state==='tryAgain')for(const pr of S.props)drawProp(ctx,pr,S.t);
  // critters
  let list;
  if(S.state==='title'){list=S.titleCritters.map(tc=>{const ph=(S.t*0.6+tc.phase)%4;const h=ph<0.3?easeOutBack(ph/0.3):ph<2.4?1:ph<2.7?1-(ph-2.4)/0.3:0;return{hole:tc.hole,type:tc.type,h,hit:S.t-tc.hitT<0.5,hitT:tc.hitT};});}
@@ -716,6 +803,7 @@ function render(){
  if(S.state==='title')drawTitle();
  ctx.setTransform(DPR,0,0,DPR,0,0);
  if(S.state==='waveEnd')drawWaveEnd();
+ if(S.state==='tryAgain')drawTryAgain();
  drawHUD();
 }
 function sparkle4(x,y,s,col){ctx.save();ctx.translate(x,y);ctx.beginPath();for(let i=0;i<8;i++){const a=i*Math.PI/4,r=i%2?s*0.28:s;ctx.lineTo(Math.cos(a)*r,Math.sin(a)*r);}ctx.closePath();ctx.fillStyle=col||'#fff8d0';ctx.fill();ctx.restore();}
@@ -737,8 +825,10 @@ function drawIcon(size,maskable){const c=document.createElement('canvas');c.widt
  drawHoleLip(x,h);x.save();x.translate(h.x,h.y);drawPaws(x,'mole',h.r);x.restore();return c.toDataURL('image/png');}
 
 /* ---------- boot ---------- */
-window.__wam={RISE:()=>RISE,FALL:()=>FALL,DROP:()=>DROP,PROP_PENALTY,PROP_COOL,PROP_KINDS,propCount,moleBox,layoutProps,hitProp,bumpProp,hitCritter,tappedDyingMole,tierOf,TIERS,FEVER_AT,FEVER_DUR,waveTargets,rate,eff,recordRun,boardH,L:()=>L,S,waveConfig,spawn,startRun,startWave,onTap,drawIcon,frames:()=>frames,
- forceEnd(){if(S.state==='play'){S.waveT=S.cfg.dur;S.critters.forEach(c=>{c.done=true;});updateCritters(0);}}};
+window.__wam={RISE:()=>RISE,FALL:()=>FALL,DROP:()=>DROP,PROP_PENALTY,PROP_COOL,GHOST_TIME,PROP_KINDS,propCount,waveQuota,timeLeft,timeNum,subtractTime,moleBox,layoutProps,hitProp,bumpProp,hitCritter,tappedDyingMole,tierOf,TIERS,FEVER_AT,FEVER_DUR,waveTargets,rate,eff,recordRun,boardH,L:()=>L,S,waveConfig,spawn,startRun,startWave,onTap,drawIcon,frames:()=>frames,failWave,retryWave,
+ forceEnd(){if(S.state==='play'){if(!S.quotaMet){S.hits=Math.max(S.hits,S.quota);S.quotaMet=true;if(S.quotaAt<0)S.quotaAt=S.waveT;}S.waveT=S.cfg.dur;S.critters.forEach(c=>{c.done=true;});updateCritters(0);}},
+ forceFail(){if(S.state==='play'){S.quotaMet=false;S.hits=Math.min(S.hits,Math.max(0,S.quota-1));S.waveT=S.cfg.dur;S.critters.forEach(c=>{c.done=true;});updateCritters(0);}}};
+
 layout();
 const qw=parseInt(Q.get('wave'),10);
 if(qw>0)startRun(qw);else{goTitle();}
