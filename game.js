@@ -56,14 +56,15 @@ const Snd={ctx:null,out:null,muted:!!store.get('muted',false),last:{},
   this.tone(520,900,0.35,'sine',0.07,0.05);this.tone(650,1100,0.35,'sine',0.06,0.12);this.noise(0.25,0.08,2600,0.02);},
  fever(){if(!this.ok('fever',500))return;this.tone(180,720,0.45,'sawtooth',0.07,0,900);[392,523,659,784].forEach((f,i)=>this.tone(f,f,0.4,'triangle',0.1,0.1+i*0.07));this.sparkle();},
  feverEnd(){if(!this.ok('feverEnd',500))return;this.tone(700,380,0.4,'sine',0.09);},
- clear(){if(!this.ok('clear',400))return;[784,988,1175].forEach((f,i)=>this.tone(f,f,0.22,'sine',0.1,i*0.07));}
+ clear(){if(!this.ok('clear',400))return;[784,988,1175].forEach((f,i)=>this.tone(f,f,0.22,'sine',0.1,i*0.07));},
+ boop(){if(!this.ok('boop',70))return;this.tone(360,220,0.12,'sine',0.13);this.tone(280,190,0.1,'triangle',0.07,0.02);}
 };
 
 /* ---------- state ---------- */
 const S={state:'title',t:0,wave:1,score:0,waveScore:0,hits:0,good:0,combo:0,mult:1,lastHit:-9,comboShow:0,
  cfg:null,holes:[],critters:[],lastHole:-1,parts:[],floaters:[],mallets:[],spawnT:0,waveT:0,intro:0,goldDone:false,
  rng:Math.random,endInfo:null,hold:null,shake:0,high:store.get('high',0),bestWave:store.get('bestWave',1),newHigh:false,
- titleCritters:[],buttons:[],
+ titleCritters:[],buttons:[],props:[],critterSeq:0,
  waveBest:store.get('waveBest',{}),top5:store.get('top5',[]),runId:0,bestAtStart:0,beat:false,hiCelebrated:false,clearAt:-1,
  fever:0,feverStart:0,feverReady:true,missT:-9,banner:null,tg:{silver:0,gold:0},tierT:-9};
 const TIERS=[[3,2],[5,3],[8,4],[12,5],[16,6],[20,7],[25,8]];
@@ -75,6 +76,11 @@ const DEBUG=Q.has('wave');
 function waveTargets(n){const cfg=waveConfig(n);const pops=Math.max(6,(cfg.dur-2.2)/cfg.gap);const f=Math.min(1,0.55+0.05*n);const base=pops*10*f;
  return{silver:Math.round(base*0.8/10)*10,gold:Math.round(base*1.5/10)*10};}
 function rate(score,n){const t=waveTargets(n);return score>=t.gold?3:score>=t.silver?2:1;}
+const PROP_KINDS=['balloon','bucket','pie','lantern'];
+const PROP_PENALTY=2, PROP_COOL=0.6;          // -2s off the wave timer, 0.6s per-prop cooldown; combos are unaffected
+function propCount(n){n=Math.max(1,Math.floor(n));return n<4?0:n<10?1:n<25?2:n<45?3:4;}
+function propStrip(){if(S.state!=='play'||!S.cfg||propCount(S.cfg.n)<=0)return 0;return L.compact?clamp(L.m*0.08,24,36):clamp(L.m*0.12,48,88);}
+
 const DUR_OVERRIDE=Q.has('dur')?Math.max(2,parseFloat(Q.get('dur'))||20):0;
 
 /* ---------- original wave generator ---------- */
@@ -123,7 +129,9 @@ function titleLand(){return W>=H*1.25;}
 function boardH(){return clamp(L.m*0.15,50,90);}
 function titleReserve(){const br=clamp(L.m*0.12,44,96);return br*2.15+(S.top5.length&&!titleLand()?boardH()*1.2:0);}
 function layoutHoles(n){
- let g=L.grass;const title=S.state==='title';if(title){const br=clamp(L.m*0.12,44,96);const top=clamp(L.m*0.17,56,130)*0.3;g={x:g.x,y:g.y+top,w:g.w,h:Math.max(g.h*0.4,g.h-titleReserve()-top)};}let best=null;
+ let g=L.grass;const title=S.state==='title';if(title){const br=clamp(L.m*0.12,44,96);const top=clamp(L.m*0.17,56,130)*0.3;g={x:g.x,y:g.y+top,w:g.w,h:Math.max(g.h*0.4,g.h-titleReserve()-top)};}
+ else if(propStrip()>0){const st=propStrip();g={x:g.x,y:g.y,w:g.w,h:Math.max(g.h*0.62,g.h-st)};}
+ let best=null;
  for(let c=(title&&n>=4?2:1);c<=n;c++){const r=Math.ceil(n/c);if(r*c-n>=c)continue;
   const cw=g.w/c,ch=g.h/r;const rad=title?Math.min(cw*0.34,ch*0.4,Math.min(W,H)*0.13):Math.min(cw*0.4,ch*0.33,Math.min(g.w,g.h)*0.2);
   if(!best||rad>best.rad+0.5)best={c,r,cw,ch,rad};}
@@ -134,6 +142,88 @@ function layoutHoles(n){
  // keep occupancy if same count
  if(S.holes.length===n)holes.forEach((h,i)=>h.busy=S.holes[i].busy);
  S.holes=holes;
+ if(!title)layoutProps();
+}
+
+/* ---------- avoid-props (carnival stall decorations; never in holes) ---------- */
+function moleBox(h){const r=h.r,hx=Math.max(1.05*r,26)+4;return{l:h.x-hx,rgt:h.x+hx,t:h.y-2.05*r-Math.max(0.3*r,10)-4,b:h.y+0.6*r+4};}
+function circleHitsBox(x,y,pr,b){const cx=clamp(x,b.l,b.rgt),cy=clamp(y,b.t,b.b);return Math.hypot(x-cx,y-cy)<pr+2;}
+function layoutProps(){
+ if(S.state!=='play'||!S.cfg){S.props=[];return;}
+ const want=propCount(S.cfg.n),g=L.grass;if(want<=0){S.props=[];return;}
+ const boxes=S.holes.map(moleBox),holes=S.holes;
+ let chosen=[],prUsed=18;
+ const hr=holes[0]?holes[0].r:L.m*0.08;
+ const sizes=L.compact
+  ?[clamp(hr*0.55,16,24),14,12]
+  :[clamp(hr*0.8,26,64),clamp(hr*0.6,22,48),clamp(hr*0.45,18,32),16];
+ for(const pr of sizes){prUsed=pr;
+  const cands=[],inset=pr+2,okBound=p=>p.x-pr>=g.x+1&&p.x+pr<=g.x+g.w-1&&p.y-pr>=g.y+1&&p.y+pr<=g.y+g.h-1;
+  // midpoints between neighbouring holes (the corridors a grid can miss)
+  for(let i=0;i<holes.length;i++)for(let j=i+1;j<holes.length;j++){
+   const a=holes[i],b=holes[j],dx=Math.abs(a.x-b.x),dy=Math.abs(a.y-b.y);
+   if(dx<1||dx>Math.max(a.r,b.r)*4.2)continue;
+   if(dy<1||dy>Math.max(a.r,b.r)*3.2){ // same row (or nearly): mid + a high/low offset
+    const mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
+    cands.push({x:mx,y:my},{x:mx,y:my-a.r*0.9},{x:mx,y:my+a.r*0.85});
+   }else if(dx>a.r*0.4){ // diagonal / between rows in a column-gap
+    cands.push({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+   }
+  }
+  const yBot=g.y+g.h-inset;
+  for(let i=0;i<18;i++)cands.push({x:g.x+inset+(g.w-2*inset)*(i+0.5)/18,y:yBot});
+  for(let i=0;i<12;i++)cands.push({x:g.x+inset+(g.w-2*inset)*(i+0.5)/12,y:yBot-pr*1.1});
+  for(let i=1;i<=7;i++){const y=g.y+(g.h*i)/8;cands.push({x:g.x+inset,y},{x:g.x+g.w-inset,y});}
+  for(let r=0;r<10;r++)for(let c=0;c<20;c++)cands.push({x:g.x+inset+(g.w-2*inset)*(c+0.5)/20,y:g.y+inset+(g.h-2*inset)*(r+0.5)/10});
+  const ok=cands.filter(p=>okBound(p)&&!boxes.some(b=>circleHitsBox(p.x,p.y,pr,b)));
+  chosen=[];
+  for(let n=0;n<want;n++){let best=null,bd=-1;
+   for(const p of ok){if(chosen.some(u=>Math.hypot(u.x-p.x,u.y-p.y)<pr*2.3))continue;
+    const dH=Math.min(...holes.map(h=>Math.hypot(h.x-p.x,h.y-p.y)-h.r));
+    const dP=chosen.length?Math.min(...chosen.map(u=>Math.hypot(u.x-p.x,u.y-p.y))):1e9;
+    const d=Math.min(dH,dP);if(d>bd){bd=d;best=p;}}
+   if(!best)break;chosen.push(best);}
+  if(chosen.length>=want)break;}
+ S.props=chosen.map((p,i)=>({id:i,kind:PROP_KINDS[i%PROP_KINDS.length],x:p.x,y:p.y,r:prUsed,phase:i*1.7,cool:-9,wob:-9}));
+}
+function drawProp(c,pr,t){
+ const u=pr.r,wob=pr.wob>=0?Math.exp(-(t-pr.wob)*5)*Math.sin((t-pr.wob)*22)*0.28:0;
+ const bob=Math.sin(t*2.1+pr.phase)*u*(pr.kind==='balloon'||pr.kind==='lantern'?0.12:0.05);
+ const sway=Math.sin(t*1.6+pr.phase)*0.08+(pr.kind==='balloon'||pr.kind==='lantern'?wob:wob*0.5);
+ c.save();c.translate(pr.x,pr.y+bob);c.rotate(sway);
+ if(pr.kind==='balloon'){
+  c.strokeStyle=C.tealD;c.lineWidth=Math.max(1.2,u*0.07);c.beginPath();c.moveTo(0,u*0.85);c.quadraticCurveTo(-u*0.2,u*1.2,u*0.05,u*1.45);c.stroke();
+  c.beginPath();c.ellipse(0,-u*0.05,u*0.88,u*0.95,0,0,TAU);clayFill(c,C.coral,0,-u*0.2,u);
+  c.beginPath();c.moveTo(-u*0.14,u*0.85);c.lineTo(0,u*0.62);c.lineTo(u*0.14,u*0.85);c.closePath();c.fillStyle=C.coralD;c.fill();
+  c.beginPath();c.ellipse(-u*0.28,-u*0.3,u*0.2,u*0.32,-0.4,0,TAU);c.fillStyle='rgba(255,255,255,0.4)';c.fill();
+ }else if(pr.kind==='bucket'){
+  c.beginPath();c.moveTo(-u*0.62,u*0.72);c.lineTo(-u*0.48,-u*0.15);c.lineTo(u*0.48,-u*0.15);c.lineTo(u*0.62,u*0.72);c.closePath();clayFill(c,C.sun,0,u*0.2,u);
+  c.beginPath();c.ellipse(0,-u*0.15,u*0.48,u*0.16,0,0,TAU);clayFill(c,C.sunD,0,-u*0.15,u*0.5);
+  c.beginPath();c.ellipse(0,-u*0.18,u*0.36,u*0.11,0,0,TAU);c.fillStyle='#7ec8e8';c.fill();
+  c.strokeStyle=C.teal;c.lineWidth=Math.max(1.5,u*0.1);c.beginPath();c.arc(0,-u*0.55,u*0.42,Math.PI*1.05,Math.PI*1.95);c.stroke();
+ }else if(pr.kind==='pie'){
+  c.beginPath();c.ellipse(0,u*0.18,u*0.85,u*0.42,0,0,TAU);clayFill(c,'#e7c088',0,u*0.18,u*0.85);
+  c.beginPath();c.ellipse(0,u*0.08,u*0.7,u*0.32,0,0,TAU);clayFill(c,C.coral,0,u*0.02,u*0.7);
+  c.beginPath();c.ellipse(0,u*0.0,u*0.22,u*0.14,0,0,TAU);clayFill(c,C.cream,0,0,u*0.22);
+  for(let k=0;k<6;k++){const a=k*TAU/6;c.beginPath();c.arc(Math.cos(a)*u*0.45,u*0.08+Math.sin(a)*u*0.2,u*0.07,0,TAU);c.fillStyle=['#fff6c2',C.sun,'#f59ab0'][k%3];c.fill();}
+ }else{ // lantern, no face
+  const g=c.createRadialGradient(0,0,u*0.1,0,0,u*1.4);g.addColorStop(0,'rgba(255,220,120,0.35)');g.addColorStop(1,'rgba(255,220,120,0)');c.fillStyle=g;c.beginPath();c.arc(0,0,u*1.4,0,TAU);c.fill();
+  c.beginPath();c.ellipse(0,0,u*0.62,u*0.8,0,0,TAU);clayFill(c,'#ffb24a',0,-u*0.15,u);
+  c.fillStyle=C.sunD;rr(c,-u*0.28,-u*0.88,u*0.56,u*0.2,u*0.08);c.fill();rr(c,-u*0.22,u*0.7,u*0.44,u*0.16,u*0.06);c.fill();
+  c.strokeStyle='rgba(180,80,20,0.35)';c.lineWidth=u*0.06;for(const yy of[-0.25,0.15]){c.beginPath();c.ellipse(0,yy*u,u*0.58,u*0.14,0,0,TAU);c.stroke();}
+  c.strokeStyle=C.sunD;c.lineWidth=Math.max(1.2,u*0.07);c.beginPath();c.moveTo(0,-u*0.88);c.quadraticCurveTo(u*0.2,-u*1.2,0,-u*1.35);c.stroke();
+ }
+ c.restore();
+}
+function hitProp(x,y){let best=null,bd=1e9;for(const pr of S.props){const d=Math.hypot(x-pr.x,y-pr.y);if(d<=pr.r*1.15&&d<bd){bd=d;best=pr;}}return best;}
+function bumpProp(pr){
+ if(S.t-pr.cool<PROP_COOL)return false;           // mash guard: no extra penalty, no miss, no sound
+ pr.cool=S.t;pr.wob=S.t;
+ S.waveT=Math.min((S.cfg?S.cfg.dur:20)+0.05,S.waveT+PROP_PENALTY);
+ Snd.boop();
+ const tm=L.timer,remain=S.cfg?clamp(1-S.waveT/S.cfg.dur,0,1):0;
+ floatText(tm.x+Math.max(tm.h,tm.w*remain*0.5),tm.y-tm.h*1.6,'-'+PROP_PENALTY,C.coral);
+ return true;
 }
 
 /* ---------- drawing primitives ---------- */
@@ -331,7 +421,7 @@ function endWave(){
  S.endInfo={wave:S.wave,stars,t0:S.t,score:S.score,chimed:0,bonus,rec,waveScore:S.waveScore};S.state='waveEnd';Snd.fanfare();if(rec||S.newHigh)confetti(50,W*0.1,W*0.9,H*0.2);
  for(let i=0;i<5;i++)burst(W*(0.2+i*0.15),H*0.3,'star',8);
 }
-function goTitle(){if(S.score>S.high){S.high=S.score;store.set('high',S.high);}recordRun();S.fever=0;S.state='title';S.critters=[];S.holes=[];layoutHoles(4);drawBackground();initTitle();}
+function goTitle(){if(S.score>S.high){S.high=S.score;store.set('high',S.high);}recordRun();S.fever=0;S.props=[];S.state='title';S.critters=[];S.holes=[];layoutHoles(4);drawBackground();initTitle();}
 function initTitle(){S.titleCritters=S.holes.map((h,i)=>({hole:i,type:['mole','bunny','duck','gold'][i%4],phase:i*1.3,hitT:-9}));}
 
 function spawn(forceType,forceHole){
@@ -347,7 +437,7 @@ function spawn(forceType,forceHole){
    let d=ups.length?Math.min(...ups.map(u=>Math.hypot(u.x-hh.x,u.y-hh.y))):1e9;if(cand===S.lastHole)d-=1e8;if(d>bestD){bestD=d;hi=cand;}}}
  S.lastHole=hi;
  const up=cfg.up*(type==='ghost'?0.85:type==='gold'?1.0:1)*(0.9+r()*0.2)*(isFever()?1.15:1);
- const cr={hole:hi,type,t0:S.t,phase:'rise',pt:0,up,h:0,hit:false,hitT:0};S.holes[hi].busy=cr;S.critters.push(cr);
+ const cr={id:++S.critterSeq,hole:hi,type,t0:S.t,phase:'rise',pt:0,up,h:0,hit:false,hitT:0};S.holes[hi].busy=cr;S.critters.push(cr);
  if(type!=='ghost')S.good++;Snd.pop();return cr;}
 
 function update(dt){
@@ -359,7 +449,7 @@ function update(dt){
  S.floaters=S.floaters.filter(f=>S.t-f.t0<0.9);S.mallets=S.mallets.filter(m=>S.t-m.t0<0.45);
  if(S.state==='play'){
   if(S.intro>0)S.intro-=dt;
-  S.waveT+=dt;const cfg=S.cfg;
+  if(!S.holdClock)S.waveT+=dt;const cfg=S.cfg;
   if(S.combo&&S.t-S.lastHit>COMBO_WIN){S.combo=Math.floor(S.combo/2);S.mult=tierOf(S.combo);S.lastHit=S.t;}   // gentle: streak halves, not wipes
   if(S.combo<4)S.feverReady=true;
   if(S.fever&&S.t>=S.fever){S.fever=0;S.combo=Math.floor(S.combo/2);S.mult=tierOf(S.combo);Snd.feverEnd();}
@@ -372,11 +462,11 @@ function update(dt){
   updateCritters(dt);
  }
 }
-const RISE=0.11,FALL=0.11;
+const RISE=0.11,FALL=0.11,DROP=0.09;
 function eff(){const c=S.cfg,f=isFever();return{maxUp:f?Math.min(S.holes.length-1,c.maxUp+2):c.maxUp,gap:f?c.gap*0.6:c.gap};}
 function updateCritters(dt){
  for(const c of S.critters){c.pt+=dt;
-  if(c.hit){c.h=Math.max(0,1-Math.max(0,c.pt-0.1)/0.16);if(c.pt>0.28)c.done=true;continue;}
+  if(c.hit){const k=Math.min(1,c.pt/DROP);c.h=Math.max(0,1-k*k);if(c.pt>=DROP)c.done=true;continue;}
   if(c.phase==='rise'){c.h=easeOutBack(Math.min(1,c.pt/RISE));if(c.pt>=RISE){c.phase='up';c.pt=0;}}
   else if(c.phase==='up'){c.h=1;if(c.pt>=c.up){c.phase='fall';c.pt=0;}}
   else{const k=Math.min(1,c.pt/FALL);c.h=1-k*k;if(c.pt>=FALL)c.done=true;}}
@@ -384,18 +474,23 @@ function updateCritters(dt){
  S.critters=S.critters.filter(c=>!c.done);}
 
 /* ---------- input ---------- */
+function moleHitBox(c,x,y,minH){if(c.h<minH)return false;const h=S.holes[c.hole];if(!h)return false;const r=h.r;
+  const hx=Math.max(1.05*r,26),top=h.y-2.0*r*Math.max(c.h,0.35)-Math.max(0.3*r,10);
+  return x>=h.x-hx&&x<=h.x+hx&&y>=top&&y<=h.y+0.6*r;}
 function hitCritter(x,y){let best=null,bd=1e9;
- for(const c of S.critters){if(c.hit||c.h<0.25)continue;const h=S.holes[c.hole];if(!h)continue;const r=h.r;
-  const hx=Math.max(1.05*r,26),top=h.y-2.0*r*c.h-Math.max(0.3*r,10);if(x<h.x-hx||x>h.x+hx||y<top||y>h.y+0.6*r)continue;
-  const d=Math.hypot(x-h.x,y-(h.y-r*c.h));if(d<bd){bd=d;best=c;}}
+ for(const c of S.critters){if(c.hit)continue;if(!moleHitBox(c,x,y,0.25))continue;const h=S.holes[c.hole];
+  const d=Math.hypot(x-h.x,y-(h.y-h.r*c.h));if(d<bd){bd=d;best=c;}}
  return best;}
+function tappedDyingMole(x,y){return S.critters.some(c=>c.hit&&moleHitBox(c,x,y,0.08));}
 const POINTS={mole:10,bunny:10,duck:10,monkey:15,gold:50};
 function checkRecords(){
  if(!S.beat&&S.bestAtStart>0&&S.waveScore>S.bestAtStart){S.beat=true;celebrate('wave');}
  if(!S.hiCelebrated&&S.high>0&&S.score>S.high){S.hiCelebrated=true;S.newHigh=true;celebrate('high');}
  if(S.clearAt<0&&S.waveScore>=S.tg.silver){S.clearAt=S.waveT;Snd.clear();S.clearPop=S.t;}}
 function startFever(){S.fever=S.t+FEVER_DUR;S.feverStart=S.t;S.feverReady=false;Snd.fever();confetti(30,W*0.2,W*0.8,L.grass.y);S.banner={kind:'fever',t0:S.t};}
-function whack(c){const h=S.holes[c.hole];c.hit=true;c.pt=0;c.hitT=S.t;
+function malletAt(x,y){S.mallets.push({x,y,t0:S.t,s:clamp(L.m*0.075,26,70)});if(S.mallets.length>8)S.mallets.shift();}
+function whack(c){if(!c||c.whacked)return;c.whacked=true;c.hit=true;c.pt=0;c.hitT=S.t;
+ const h=S.holes[c.hole];if(h&&h.busy===c)h.busy=null;   // hole frees at once; a new mole in this hole is a new instance
  if(c.type==='ghost'){const loss=Math.min(15,S.score);S.score-=loss;S.waveScore=Math.max(0,S.waveScore-loss);
   S.combo=Math.floor(S.combo/2);S.mult=tierOf(S.combo);S.lastHit=S.t;     // gentle: halve the streak, fever (if on) keeps going
   Snd.wah();burst(h.x,h.y-h.r,'puff',14);floatText(h.x,h.y-h.r*2,'-'+15,C.purple);return;}
@@ -414,9 +509,14 @@ const HOLD=0.8;
 function onTap(x,y,id){
  Snd.unlock();
  for(const b of S.buttons){if(b.active&&inBtn(b,x,y)){if(b.hold){S.hold={id,t0:S.t,fn:b.fn};Snd.pop();}else b.fn();return;}}
- S.mallets.push({x,y,t0:S.t,s:clamp(L.m*0.075,26,70)});if(S.mallets.length>8)S.mallets.shift();
- if(S.state==='play'){const c=hitCritter(x,y);if(c)whack(c);else{Snd.whiff();burst(x,y,'dust',5);if(S.wave>=4&&S.combo>=3&&S.t-S.missT>0.5){S.missT=S.t;S.combo=Math.floor(S.combo*0.75);S.mult=tierOf(S.combo);}}}
- else if(S.state==='title'){for(const tc of S.titleCritters){const h=S.holes[tc.hole];if(h&&Math.abs(x-h.x)<h.r*1.1&&y>h.y-2.2*h.r&&y<h.y+0.6*h.r&&S.t-tc.hitT>0.6){tc.hitT=S.t;Snd.bonk(0);burst(h.x,h.y-h.r,'star',8);if(tc.type==='gold')Snd.sparkle();return;}}Snd.whiff();}
+ if(S.state==='play'){
+  const c=hitCritter(x,y);
+  if(c){if(c.hit||c.whacked)return;c.hit=true;c.pt=0;c.hitT=S.t;malletAt(x,y);whack(c);return;}
+  if(tappedDyingMole(x,y))return;                 // same instance still visible: no score, combo, miss or sound
+  const pr=hitProp(x,y);
+  if(pr){malletAt(x,y);bumpProp(pr);return;}      // combos unchanged; cooldown swallows extra taps
+  malletAt(x,y);Snd.whiff();burst(x,y,'dust',5);if(S.wave>=4&&S.combo>=3&&S.t-S.missT>0.5){S.missT=S.t;S.combo=Math.floor(S.combo*0.75);S.mult=tierOf(S.combo);}}
+ else if(S.state==='title'){malletAt(x,y);for(const tc of S.titleCritters){const h=S.holes[tc.hole];if(h&&Math.abs(x-h.x)<h.r*1.1&&y>h.y-2.2*h.r&&y<h.y+0.6*h.r&&S.t-tc.hitT>0.6){tc.hitT=S.t;Snd.bonk(0);burst(h.x,h.y-h.r,'star',8);if(tc.type==='gold')Snd.sparkle();return;}}Snd.whiff();}
 }
 function toXY(e){const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};}
 cv.addEventListener('pointerdown',e=>{e.preventDefault();const p=toXY(e);onTap(p.x,p.y,e.pointerId);},{passive:false});
@@ -568,6 +668,7 @@ function render(){
  S.buttons=[];ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(bg,0,0);
  const sk=S.shake*L.m*0.006;ctx.setTransform(DPR,0,0,DPR,(Math.random()-0.5)*sk*DPR,(Math.random()-0.5)*sk*DPR);
  drawBulbs(S.t);
+ if(S.state==='play'||S.state==='waveEnd')for(const pr of S.props)drawProp(ctx,pr,S.t);
  // critters
  let list;
  if(S.state==='title'){list=S.titleCritters.map(tc=>{const ph=(S.t*0.6+tc.phase)%4;const h=ph<0.3?easeOutBack(ph/0.3):ph<2.4?1:ph<2.7?1-(ph-2.4)/0.3:0;return{hole:tc.hole,type:tc.type,h,hit:S.t-tc.hitT<0.5,hitT:tc.hitT};});}
@@ -636,7 +737,7 @@ function drawIcon(size,maskable){const c=document.createElement('canvas');c.widt
  drawHoleLip(x,h);x.save();x.translate(h.x,h.y);drawPaws(x,'mole',h.r);x.restore();return c.toDataURL('image/png');}
 
 /* ---------- boot ---------- */
-window.__wam={RISE:()=>RISE,FALL:()=>FALL,tierOf,TIERS,FEVER_AT,FEVER_DUR,waveTargets,rate,eff,recordRun,boardH,L:()=>L,S,waveConfig,spawn,startRun,startWave,onTap,drawIcon,frames:()=>frames,
+window.__wam={RISE:()=>RISE,FALL:()=>FALL,DROP:()=>DROP,PROP_PENALTY,PROP_COOL,PROP_KINDS,propCount,moleBox,layoutProps,hitProp,bumpProp,hitCritter,tappedDyingMole,tierOf,TIERS,FEVER_AT,FEVER_DUR,waveTargets,rate,eff,recordRun,boardH,L:()=>L,S,waveConfig,spawn,startRun,startWave,onTap,drawIcon,frames:()=>frames,
  forceEnd(){if(S.state==='play'){S.waveT=S.cfg.dur;S.critters.forEach(c=>{c.done=true;});updateCritters(0);}}};
 layout();
 const qw=parseInt(Q.get('wave'),10);
